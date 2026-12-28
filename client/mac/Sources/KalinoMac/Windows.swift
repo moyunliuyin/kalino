@@ -406,11 +406,49 @@ final class Windows {
         }
     }
 
+    /// Sets an element's value and reads it back, as some apps report success and leave the value as it was. One that
+    /// cannot be read, or is not plain text (a number, a switch, rich text), counts as set, and a secure field is not
+    /// read at all. A field that rewrites its input (a phone number, a length limit) fails, with what it holds in
+    /// the error.
     func setValue(_ ref: String, _ value: String) throws {
-        let status = AXUIElementSetAttributeValue(try element(ref), kAXValueAttribute as CFString, value as CFString)
+        let el = try element(ref)
+        let status = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, value as CFString)
         guard status == .success else {
             throw AgentError.unable("setting the value of \(ref) failed (\(status.rawValue))")
         }
+        guard !maybeSecure(el) else {
+            return
+        }
+        let expected = value.replacingOccurrences(of: "\r\n", with: "\n"), deadline = monotonic() + 0.5
+        while let actual = plainValue(el), actual != expected {
+            guard monotonic() < deadline else {
+                throw AgentError.unable("setting the value of \(ref) was accepted, but it reads back as "
+                    + "\(String(reflecting: String(actual.prefix(80)))) (\(actual.count) characters)")
+            }
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+    }
+
+    /// Whether an element is a secure text field; true as well when that cannot be told.
+    private func maybeSecure(_ el: AXUIElement) -> Bool {
+        var raw: AnyObject?
+        switch AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &raw) {
+        case .success:
+            return raw as? String == kAXSecureTextFieldSubrole
+        case .noValue, .attributeUnsupported:
+            return false
+        default:
+            return true
+        }
+    }
+
+    /// An element's whole value with its line ends as \n; nil when it cannot be read or is not plain text.
+    private func plainValue(_ el: AXUIElement) -> String? {
+        var raw: AnyObject?
+        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &raw) == .success else {
+            return nil
+        }
+        return (raw as? String)?.replacingOccurrences(of: "\r\n", with: "\n")
     }
 
     // -------------------------------------------------------------------------------------------------- apps
